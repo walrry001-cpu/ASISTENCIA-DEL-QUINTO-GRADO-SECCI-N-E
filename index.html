@@ -363,6 +363,10 @@
     <button class="ghost" id="btnQrParar" style="margin-left:6px;display:none;">Cerrar cámara</button>
     <div id="qrVisor"><video id="qrVideo" playsinline muted></video><div class="mira"></div></div>
     <div id="qrUltimo" class="qr-ultimo"></div>
+    <div class="field-row">
+      <label><input type="checkbox" id="qrVozActiva" checked> 🔊 Voz al marcar</label>
+      <button class="ghost" id="btnQrProbarVoz" type="button">Probar voz</button>
+    </div>
 
     <h3>3 · Quiénes marcaron hoy</h3>
     <div id="qrResumen"></div>
@@ -1694,7 +1698,7 @@ window.addEventListener("appinstalled", ()=>{
   deferredInstallPrompt = null;
   document.getElementById("pwaInstallWrap").style.display = "none";
 });
-const APP_VERSION = "20261126-3";
+const APP_VERSION = "20261205-1";
 /* Limpia cachés de versiones anteriores una sola vez por versión.
    No toca localStorage, así que la asistencia y los contactos se conservan. */
 (async function limpiarCacheVieja(){
@@ -1850,7 +1854,58 @@ function qrBip(ok){
   }catch(e){}
   try{ if(navigator.vibrate) navigator.vibrate(ok ? 100 : [80,60,80]); }catch(e){}
 }
+/* ---- Voz: dice el nombre del estudiante y la hora en que marcó ---- */
+const QR_VOZ_KEY = "asistencia5E_qr_voz";
+function qrHoraHablada(hora){
+  const [h, m] = hora.split(":").map(Number);
+  const h12 = h % 12 || 12;
+  const momento = h < 12 ? "de la mañana" : h === 12 ? "del mediodía" : h < 19 ? "de la tarde" : "de la noche";
+  const minutos = m === 0 ? " en punto" : m === 1 ? " y un minuto" : " y " + m;
+  return (h12 === 1 ? "a la una" : "a las " + h12) + minutos + " " + momento;
+}
+function qrFrase(r){
+  if(!r) return "Código QR no válido.";
+  const hora = qrHoraHablada(r.hora);
+  if(r.ya) return r.st.nombre + ", ya habías marcado " + hora + ".";
+  return r.st.nombre + (qrEstadoPorHora(r.hora) === "A" ? ", marcaste tu asistencia " : ", marcaste tu tardanza ") + hora + ".";
+}
+function qrVozEspanol(){
+  const voces = window.speechSynthesis.getVoices();
+  for(const pref of ["es-pe","es-us","es-419","es-mx","es-es","es"]){
+    const v = voces.find(x => x.lang.toLowerCase().replace("_","-").startsWith(pref));
+    if(v) return v;
+  }
+  return null;
+}
+function qrHablar(texto){
+  if(!document.getElementById("qrVozActiva").checked) return;
+  if(!("speechSynthesis" in window)) return;
+  try{
+    const u = new SpeechSynthesisUtterance(texto);
+    const v = qrVozEspanol();
+    if(v) u.voice = v;
+    u.lang = v ? v.lang : "es-PE";
+    u.rate = 1;
+    window.speechSynthesis.resume();
+    window.speechSynthesis.speak(u); /* en cola: no corta el nombre del estudiante anterior */
+  }catch(e){ console.error(e); }
+}
+if("speechSynthesis" in window) window.speechSynthesis.getVoices();
+const qrVozCheck = document.getElementById("qrVozActiva");
+qrVozCheck.checked = LS.get(QR_VOZ_KEY, true) !== false;
+qrVozCheck.addEventListener("change", () => {
+  LS.set(QR_VOZ_KEY, qrVozCheck.checked);
+  if(!qrVozCheck.checked && "speechSynthesis" in window) window.speechSynthesis.cancel();
+});
+document.getElementById("btnQrProbarVoz").addEventListener("click", () => {
+  if(!("speechSynthesis" in window)){ alert("Este navegador no tiene voz. Abre la app en Google Chrome."); return; }
+  if(!qrVozCheck.checked){ alert("Primero activa la casilla «Voz al marcar»."); return; }
+  window.speechSynthesis.cancel();
+  qrHablar("La voz de asistencia está activada.");
+});
+
 function qrMostrar(r){
+  qrHablar(qrFrase(r));
   const box = document.getElementById("qrUltimo");
   if(!r){
     box.className = "qr-ultimo bad"; box.textContent = "QR no válido. Pídele al estudiante su tarjeta de este curso.";
@@ -1877,7 +1932,8 @@ function qrAviso(texto, tipo){
 }
 function qrAlLeer(texto){
   const ahora = Date.now();
-  if(texto === qrUltimoTexto && ahora - qrUltimoT < 3000) return;
+  /* Mientras la misma tarjeta siga frente a la cámara no se repite el aviso. */
+  if(texto === qrUltimoTexto && ahora - qrUltimoT < 3000){ qrUltimoT = ahora; return; }
   qrUltimoTexto = texto; qrUltimoT = ahora;
   const st = qrLeer(texto);
   qrMostrar(st ? qrMarcar(st) : null);
@@ -1908,6 +1964,7 @@ async function qrCiclo(){
   qrTimer = setTimeout(qrCiclo, 150);
 }
 async function qrIniciarCamara(){
+  qrHablar("Cámara lista."); /* el toque del botón habilita la voz en el celular */
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
     qrAviso("Este navegador no permite usar la cámara. Abre la app desde su enlace seguro (https) en Chrome.", "bad"); return;
   }
